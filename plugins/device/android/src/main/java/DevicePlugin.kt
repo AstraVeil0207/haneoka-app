@@ -13,7 +13,6 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.view.View
-import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
@@ -102,8 +101,8 @@ class OrientationArgs {
  * orientation for the page.
  */
 @TauriPlugin
-class DevicePlugin(private val activity: Activity) : Plugin(activity) {
-    private val playback = PlaybackConnection(activity)
+class DevicePlugin(@Volatile private var activity: Activity) : Plugin(activity) {
+    private val playback = PlaybackConnection(activity.applicationContext)
     private val worker = Executors.newSingleThreadExecutor()
     private val errors = Executors.newSingleThreadExecutor()
     private val timeouts = Executors.newSingleThreadScheduledExecutor()
@@ -133,10 +132,20 @@ class DevicePlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     override fun onResume(activity: AppCompatActivity) {
+        // Tauri keeps a loaded plugin when Android recreates the Activity for a font change.
+        if (this.activity !== activity) {
+            this.activity = activity
+            Shizuku.addRequestPermissionResultListener(permissionListener)
+        }
+        bindWindowInsets()
         if (pendingPermission != null) mainHandler.postDelayed(permissionTimeout, 1_000)
     }
 
     override fun onDestroy(activity: AppCompatActivity) {
+        if (activity !== this.activity) return
+        container?.let { ViewCompat.setOnApplyWindowInsetsListener(it, null) }
+        container = null
+        fullscreenActive = false
         playback.close()
         Shizuku.removeRequestPermissionResultListener(permissionListener)
         finishPermission(false)
@@ -147,9 +156,15 @@ class DevicePlugin(private val activity: Activity) : Plugin(activity) {
 
     override fun load(webView: WebView) {
         Shizuku.addRequestPermissionResultListener(permissionListener)
-        // Android 15 draws every app edge to edge: the page sits inside the
-        // system bars and display cutout, which show the page's bar colour.
-        val root = (webView.parent as? ViewGroup) ?: webView
+        bindWindowInsets()
+    }
+
+    private fun bindWindowInsets() {
+        val root = activity.findViewById<View>(android.R.id.content) ?: return
+        if (root === container) {
+            ViewCompat.requestApplyInsets(root)
+            return
+        }
         container = root
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
